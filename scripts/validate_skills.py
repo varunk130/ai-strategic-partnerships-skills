@@ -4,8 +4,9 @@
 Checks:
   - YAML frontmatter with `name` and `description`
   - `name` is kebab-case and matches the skill's folder name
-  - `description` includes explicit "Use when:" triggers
+  - `description` includes explicit "Use when:" triggers and fits in 1024 chars
   - the six required sections are present, in order
+  - relative links point at files that exist
   - every skill is listed in the root README
 
 Exit code is 1 if any check fails. Standard library only.
@@ -26,10 +27,22 @@ REQUIRED_SECTIONS = [
     "## Guardrails",
     "## Related",
 ]
+MAX_DESCRIPTION = 1024  # Claude Code's limit for a skill description
 KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+LOCAL_LINK = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
+
+
+def unquote(value: str) -> str:
+    """Strip one pair of YAML quotes; '' inside single quotes is an escaped quote."""
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+    return value
 
 
 def parse_frontmatter(text: str) -> dict[str, str] | None:
+    text = text.replace("\r\n", "\n")
     if not text.startswith("---\n"):
         return None
     end = text.find("\n---", 4)
@@ -39,7 +52,7 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
     for line in text[4:end].splitlines():
         if ":" in line and not line.startswith((" ", "\t")):
             key, value = line.split(":", 1)
-            fields[key.strip()] = value.strip().strip("'\"")
+            fields[key.strip()] = unquote(value.strip())
     return fields
 
 
@@ -56,8 +69,13 @@ def check_skill(path: Path, root_readme: str) -> list[str]:
         errors.append(f"{rel}: name '{name}' is not kebab-case")
     if name != path.parent.name:
         errors.append(f"{rel}: name '{name}' does not match folder '{path.parent.name}'")
-    if "Use when:" not in fm.get("description", ""):
+    description = fm.get("description", "")
+    if description[:1] in (">", "|"):
+        errors.append(f"{rel}: write description on one line; block scalars are not supported")
+    elif "Use when:" not in description:
         errors.append(f"{rel}: description has no 'Use when:' triggers")
+    if len(description) > MAX_DESCRIPTION:
+        errors.append(f"{rel}: description is {len(description)} chars (max {MAX_DESCRIPTION})")
 
     positions = [text.find(f"\n{s}\n") for s in REQUIRED_SECTIONS]
     for section, pos in zip(REQUIRED_SECTIONS, positions):
@@ -66,6 +84,10 @@ def check_skill(path: Path, root_readme: str) -> list[str]:
     found = [p for p in positions if p != -1]
     if found != sorted(found):
         errors.append(f"{rel}: sections are out of order")
+
+    for target in LOCAL_LINK.findall(text):
+        if not (path.parent / target).exists():
+            errors.append(f"{rel}: broken link to {target}")
 
     if f"skills/{name}/SKILL.md" not in root_readme:
         errors.append(f"{rel}: not listed in README.md")

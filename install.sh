@@ -5,30 +5,53 @@
 #   ./install.sh --project           all skills, this project (.claude/skills)
 #   ./install.sh deal-structure-designer negotiation-prep
 #                                    only the named skills
+#   ./install.sh --list              list the available skills
 set -euo pipefail
+
+usage() { sed -n '2,8p' "$0"; }
 
 src="$(cd "$(dirname "$0")" && pwd)/skills"
 dest="$HOME/.claude/skills"
 names=()
+list=0
 
 for arg in "$@"; do
   case "$arg" in
     --project) dest="$PWD/.claude/skills" ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
-    *) names+=("$arg") ;;
+    --list) list=1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*)
+      echo "Unknown option: $arg" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      # Accept tab-completed paths such as skills/negotiation-prep/.
+      name="${arg%/}"
+      names+=("${name#skills/}")
+      ;;
   esac
 done
+
+if [ "$list" -eq 1 ]; then
+  for dir in "$src"/*/; do basename "$dir"; done
+  exit 0
+fi
 
 if [ ${#names[@]} -eq 0 ]; then
   for dir in "$src"/*/; do names+=("$(basename "$dir")"); done
 fi
 
-mkdir -p "$dest"
+# Check every name first so a typo does not leave a partial install behind.
 for name in "${names[@]}"; do
   if [ ! -f "$src/$name/SKILL.md" ]; then
     echo "Unknown skill: $name" >&2
     exit 1
   fi
+done
+
+mkdir -p "$dest"
+for name in "${names[@]}"; do
   rm -rf "${dest:?}/$name"
   cp -r "$src/$name" "$dest/$name"
   echo "Installed $name"
