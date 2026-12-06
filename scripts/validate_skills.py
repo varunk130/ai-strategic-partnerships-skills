@@ -7,13 +7,14 @@ Checks:
   - `description` includes explicit "Use when:" triggers and fits in 1024 chars
   - the six required sections are present, in order
   - relative links point at files that exist, in skills and in the
-    README, docs, and examples; in-page #anchors match a heading
+    README, docs, and examples; #anchors (in-page or in another file) match a heading
   - every skill is listed in the root README and the bug report template
 
 Exit code is 1 if any check fails. Standard library only.
 """
 from __future__ import annotations
 
+import functools
 import re
 import sys
 from pathlib import Path
@@ -32,6 +33,7 @@ MAX_DESCRIPTION = 1024  # Claude Code's limit for a skill description
 KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 LOCAL_LINK = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
 ANCHOR_LINK = re.compile(r"\]\(#([^)\s]+)\)")
+FILE_ANCHOR_LINK = re.compile(r"\]\((?!https?://|mailto:)([^)#\s]+\.md)#([^)\s]+)\)")
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*$", re.MULTILINE)
 BUG_TEMPLATE = ".github/ISSUE_TEMPLATE/bug_report.yml"
 DOC_GLOBS = ["README.md", "CONTRIBUTING.md", "docs/*.md", "examples/*.md"]
@@ -78,6 +80,28 @@ def slugify(heading: str) -> str:
     return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
 
 
+def heading_anchors(text: str) -> set[str]:
+    """Every anchor GitHub generates for a document, including -1, -2 for repeated headings."""
+    anchors: set[str] = set()
+    seen: dict[str, int] = {}
+    for heading in HEADING.findall(text):
+        slug = slugify(heading)
+        count = seen.get(slug, 0)
+        anchors.add(f"{slug}-{count}" if count else slug)
+        seen[slug] = count + 1
+    return anchors
+
+
+@functools.lru_cache(maxsize=None)
+def file_anchors(path: Path) -> frozenset[str]:
+    """Anchors of a Markdown file, read once per run however many links point at it.
+
+    Only .md targets are checked: anchors into other file types are not GitHub headings.
+    """
+    text = strip_code_blocks(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
+    return frozenset(heading_anchors(text))
+
+
 def check_links(path: Path, text: str) -> list[str]:
     """Report relative links to missing files and #anchors with no matching heading."""
     rel = path.relative_to(ROOT)
@@ -87,12 +111,18 @@ def check_links(path: Path, text: str) -> list[str]:
         for target in LOCAL_LINK.findall(text)
         if not (path.parent / target).exists()
     ]
-    anchors = {slugify(h) for h in HEADING.findall(text)}
+    anchors = heading_anchors(text)
     errors += [
         f"{rel}: broken anchor #{anchor}"
         for anchor in ANCHOR_LINK.findall(text)
         if anchor not in anchors
     ]
+    for target, anchor in FILE_ANCHOR_LINK.findall(text):
+        target_path = path.parent / target
+        if not target_path.exists():
+            continue  # already reported as a broken link
+        if anchor not in file_anchors(target_path.resolve()):
+            errors.append(f"{rel}: broken anchor {target}#{anchor}")
     return errors
 
 

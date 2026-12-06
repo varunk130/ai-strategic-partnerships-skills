@@ -81,6 +81,11 @@ class CheckSkillTests(unittest.TestCase):
         errors = self.check(skill("'Use when: x.'", body))
         self.assertEqual(errors, ["skills/demo-skill/SKILL.md: broken anchor #no-such-heading"])
 
+    def test_repeated_heading_anchor_gets_suffix(self):
+        body = SECTIONS + "\n### Notes\n\n### Notes\n\n[a](#notes) [b](#notes-1) [c](#notes-2)\n"
+        errors = self.check(skill("'Use when: x.'", body))
+        self.assertEqual(errors, ["skills/demo-skill/SKILL.md: broken anchor #notes-2"])
+
     def test_sections_out_of_order(self):
         body = "".join(f"\n{s}\n\ntext\n" for s in reversed(v.REQUIRED_SECTIONS))
         errors = self.check(skill("'Use when: x.'", body))
@@ -97,6 +102,20 @@ class CheckSkillTests(unittest.TestCase):
             finally:
                 v.ROOT = old_root
         self.assertEqual(errors, ["examples/demo.md: broken link to ../skills/gone/SKILL.md"])
+
+    def test_anchor_in_another_file_is_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docs = Path(tmp) / "docs"
+            docs.mkdir()
+            (docs / "guide.md").write_text("# Guide\n\n## Install\n", encoding="utf-8")
+            path = docs / "index.md"
+            path.write_text("[ok](guide.md#install) [bad](guide.md#uninstall)\n", encoding="utf-8")
+            old_root, v.ROOT = v.ROOT, Path(tmp)
+            try:
+                errors = v.check_links(path, path.read_text(encoding="utf-8"))
+            finally:
+                v.ROOT = old_root
+        self.assertEqual(errors, ["docs/index.md: broken anchor guide.md#uninstall"])
 
     def test_repository_docs_have_no_broken_links(self):
         for pattern in v.DOC_GLOBS:
