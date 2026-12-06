@@ -6,8 +6,9 @@ Checks:
   - `name` is kebab-case and matches the skill's folder name
   - `description` includes explicit "Use when:" triggers and fits in 1024 chars
   - the six required sections are present, in order
-  - relative links point at files that exist
-  - every skill is listed in the root README
+  - relative links point at files that exist, in skills and in the
+    README, docs, and examples; in-page #anchors match a heading
+  - every skill is listed in the root README and the bug report template
 
 Exit code is 1 if any check fails. Standard library only.
 """
@@ -30,6 +31,10 @@ REQUIRED_SECTIONS = [
 MAX_DESCRIPTION = 1024  # Claude Code's limit for a skill description
 KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 LOCAL_LINK = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
+ANCHOR_LINK = re.compile(r"\]\(#([^)\s]+)\)")
+HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*$", re.MULTILINE)
+BUG_TEMPLATE = ".github/ISSUE_TEMPLATE/bug_report.yml"
+DOC_GLOBS = ["README.md", "CONTRIBUTING.md", "docs/*.md", "examples/*.md"]
 
 
 def unquote(value: str) -> str:
@@ -39,6 +44,18 @@ def unquote(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] == '"':
         return value[1:-1]
     return value
+
+
+def strip_code_blocks(text: str) -> str:
+    """Blank out fenced code blocks so headings in output templates are not read as sections."""
+    lines, fenced = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            lines.append("")
+        else:
+            lines.append("" if fenced else line)
+    return "\n".join(lines)
 
 
 def parse_frontmatter(text: str) -> dict[str, str] | None:
@@ -56,10 +73,34 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
     return fields
 
 
+def slugify(heading: str) -> str:
+    """GitHub's anchor for a heading: lowercase, punctuation dropped, spaces to hyphens."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
+def check_links(path: Path, text: str) -> list[str]:
+    """Report relative links to missing files and #anchors with no matching heading."""
+    rel = path.relative_to(ROOT)
+    text = strip_code_blocks(text.replace("\r\n", "\n"))
+    errors = [
+        f"{rel}: broken link to {target}"
+        for target in LOCAL_LINK.findall(text)
+        if not (path.parent / target).exists()
+    ]
+    anchors = {slugify(h) for h in HEADING.findall(text)}
+    errors += [
+        f"{rel}: broken anchor #{anchor}"
+        for anchor in ANCHOR_LINK.findall(text)
+        if anchor not in anchors
+    ]
+    return errors
+
+
 def check_skill(path: Path, root_readme: str) -> list[str]:
     rel = path.relative_to(ROOT)
     text = path.read_text(encoding="utf-8")
     fm = parse_frontmatter(text)
+    text = strip_code_blocks(text.replace("\r\n", "\n"))
     if fm is None:
         return [f"{rel}: missing or malformed YAML frontmatter"]
 
@@ -85,23 +126,33 @@ def check_skill(path: Path, root_readme: str) -> list[str]:
     if found != sorted(found):
         errors.append(f"{rel}: sections are out of order")
 
-    for target in LOCAL_LINK.findall(text):
-        if not (path.parent / target).exists():
-            errors.append(f"{rel}: broken link to {target}")
+    errors += check_links(path, text)
 
     if f"skills/{name}/SKILL.md" not in root_readme:
         errors.append(f"{rel}: not listed in README.md")
     return errors
 
 
+def check_bug_template(skill_names: list[str], template: str) -> list[str]:
+    """Every skill must be an option in the bug report's Skill dropdown."""
+    options = set(re.findall(r"^\s*-\s+([a-z0-9-]+)\s*$", template, re.MULTILINE))
+    return [f"{BUG_TEMPLATE}: skill '{n}' missing from the dropdown" for n in skill_names if n not in options]
+
+
 def main() -> int:
     root_readme = (ROOT / "README.md").read_text(encoding="utf-8")
     skill_files = sorted(SKILLS.glob("*/SKILL.md"))
     errors = [e for path in skill_files for e in check_skill(path, root_readme)]
+    bug_template = ROOT / BUG_TEMPLATE
+    if bug_template.exists():
+        names = [p.parent.name for p in skill_files]
+        errors += check_bug_template(names, bug_template.read_text(encoding="utf-8"))
+    doc_files = sorted(f for pattern in DOC_GLOBS for f in ROOT.glob(pattern))
+    errors += [e for path in doc_files for e in check_links(path, path.read_text(encoding="utf-8"))]
 
     for error in errors:
         print(f"FAIL {error}")
-    print(f"{len(skill_files)} skills checked, {len(errors)} problems")
+    print(f"{len(skill_files)} skills and {len(doc_files)} docs checked, {len(errors)} problems")
     return 1 if errors else 0
 
 
